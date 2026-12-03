@@ -56,7 +56,7 @@ jobs:
         env:
           MOTIF: ${{ inputs.motif }}
         run: |
-          cat > inspect.py <<'PYEOF'
+          cat > scan_unity.py <<'PYEOF'
           import os, re, sys, glob, zipfile, traceback
           import UnityPy
 
@@ -145,7 +145,7 @@ jobs:
           print('\n'.join(lines[:60]))
           print(hits, 'objet(s) -> inspect_report.txt')
           PYEOF
-          python3 inspect.py "$MOTIF"
+          python3 scan_unity.py "$MOTIF"
       - uses: actions/upload-artifact@v5
         with:
           name: inspect-report
