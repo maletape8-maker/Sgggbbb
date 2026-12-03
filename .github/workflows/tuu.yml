@@ -1,0 +1,146 @@
+name: Inspect Settings (UnityPy)
+on:
+  workflow_dispatch:
+    inputs:
+      motif:
+        description: "Motif a chercher (noms d'objets ou de scripts)"
+        required: false
+        default: "SettingsPopup|SettingsButton|SettingsSection|SettingsBase"
+      ipa_url:
+        description: "Lien direct de l'IPA (laisser vide si tu utilises release_tag)"
+        required: false
+        default: ""
+      release_tag:
+        description: "Tag d'une Release de ce depot qui contient l'IPA"
+        required: false
+        default: ""
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Recuperer l'IPA
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IPA_URL: ${{ inputs.ipa_url }}
+          REL_TAG: ${{ inputs.release_tag }}
+        run: |
+          if [ -n "$REL_TAG" ]; then
+            gh release download "$REL_TAG" --repo "${{ github.repository }}" --pattern '*.ipa' --output game.ipa
+          elif [ -n "$IPA_URL" ]; then
+            URL="$IPA_URL"
+            case "$URL" in
+              *dropbox.com*) URL=$(echo "$URL" | sed -E 's/[?&]dl=0//; s/[?&]raw=1//'); case "$URL" in *\?*) URL="$URL&dl=1";; *) URL="$URL?dl=1";; esac ;;
+            esac
+            curl -L --fail -A "Mozilla/5.0" -o game.ipa "$URL"
+          elif [ -f game.ipa ]; then
+            echo "game.ipa trouve dans le depot"
+          else
+            echo "Aucun IPA : renseigne ipa_url ou release_tag"; exit 1
+          fi
+          ls -la game.ipa
+          if [ "$(head -c 2 game.ipa)" != "PK" ]; then
+            echo "ERREUR : ce n'est pas un IPA (pas un zip)"; head -c 300 game.ipa; echo; exit 1
+          fi
+      - name: Installer UnityPy
+        run: pip install UnityPy
+      - name: Inspecter avec UnityPy
+        env:
+          MOTIF: ${{ inputs.motif }}
+        run: |
+          cat > inspect.py <<'PYEOF'
+          import os, re, sys, glob, zipfile, traceback
+          import UnityPy
+
+          PATTERN = sys.argv[1]
+          rx = re.compile(PATTERN, re.I)
+          os.makedirs('ipa', exist_ok=True)
+          z = zipfile.ZipFile('game.ipa')
+          for n in z.namelist():
+              if re.match(r'Payload/[^/]+\.app/Data/', n) and not n.endswith('/'):
+                  z.extract(n, 'ipa')
+          base = glob.glob('ipa/Payload/*.app/Data')[0]
+          print('dossier Data :', base, flush=True)
+
+          env = UnityPy.load(base)
+          print('objets charges :', len(env.objects), flush=True)
+
+          def comp_ptrs(go):
+              out = []
+              for c in go.m_Components:
+                  out.append(c[1] if isinstance(c, tuple) else c)
+              return out
+
+          def comp_info(ptr):
+              # renvoie (nom_type, nom_classe_script, textes)
+              try:
+                  o = ptr.read()
+                  t = ptr.type.name if hasattr(ptr, 'type') else type(o).__name__
+              except Exception:
+                  return ('?', '', [])
+              cls = ''
+              if t == 'MonoBehaviour':
+                  try:
+                      s = o.m_Script.read()
+                      cls = getattr(s, 'm_ClassName', '') or getattr(s, 'm_Name', '')
+                  except Exception:
+                      cls = 'script externe'
+              return (t, cls, [])
+
+          lines = []
+          hits = 0
+          MAX = 80
+          for obj in env.objects:
+              if obj.type.name != 'GameObject':
+                  continue
+              try:
+                  go = obj.read()
+                  name = go.m_Name
+                  comps = [comp_info(p) for p in comp_ptrs(go)]
+              except Exception:
+                  continue
+              classes = [c[1] for c in comps if c[1]]
+              if not (rx.search(name) or any(rx.search(c) for c in classes)):
+                  continue
+              hits += 1
+              if hits > MAX:
+                  continue
+              fname = os.path.basename(getattr(obj.assets_file, 'name', '?'))
+              lines.append('=' * 70)
+              lines.append('%s :: GO "%s" (id %s)' % (fname, name, obj.path_id))
+              for t, cls, _ in comps:
+                  lines.append('  %s %s' % (t, cls))
+              # parent et enfants via Transform
+              try:
+                  tr = None
+                  for p in comp_ptrs(go):
+                      o = p.read()
+                      if hasattr(o, 'm_Children'):
+                          tr = o
+                          break
+                  if tr is not None:
+                      if tr.m_Father and tr.m_Father.path_id:
+                          par = tr.m_Father.read().m_GameObject.read()
+                          lines.append('  PARENT : "%s"' % par.m_Name)
+                      kids = []
+                      for k in tr.m_Children:
+                          kg = k.read().m_GameObject.read()
+                          kc = [c[1] for c in (comp_info(p) for p in comp_ptrs(kg)) if c[1]]
+                          kids.append('%s%s' % (kg.m_Name, (' [' + ','.join(kc) + ']') if kc else ''))
+                      lines.append('  ENFANTS (%d) : %s' % (len(kids), ' | '.join(kids)[:900]))
+              except Exception as e:
+                  lines.append('  (hierarchie illisible : %s)' % e)
+
+          lines.append('')
+          lines.append('%d objet(s) trouve(s) (affiches : %d max).' % (hits, MAX))
+          open('inspect_report.txt', 'w').write('motif : %s\n' % PATTERN + '\n'.join(lines) + '\n')
+          print('\n'.join(lines[:60]))
+          print(hits, 'objet(s) -> inspect_report.txt')
+          PYEOF
+          python3 inspect.py "$MOTIF"
+      - uses: actions/upload-artifact@v5
+        with:
+          name: inspect-report
+          path: inspect_report.txt
