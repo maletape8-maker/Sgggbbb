@@ -33,6 +33,12 @@ jobs:
             URL="$IPA_URL"
             case "$URL" in
               *dropbox.com*) URL=$(echo "$URL" | sed -E 's/[?&]dl=0//; s/[?&]raw=1//'); case "$URL" in *\?*) URL="$URL&dl=1";; *) URL="$URL?dl=1";; esac ;;
+              *mediafire.com/file*|*mediafire.com/view*)
+                curl -sL -A "Mozilla/5.0" "$URL" -o page.html
+                D=$(grep -oE 'https://download[0-9]*\.mediafire\.com/[^"]+' page.html | head -1)
+                [ -z "$D" ] && D=$(grep -oE 'aria-label="Download file"[^>]*href="[^"]+"|href="[^"]+"[^>]*aria-label="Download file"' page.html | grep -oE 'https://[^"]+' | head -1)
+                if [ -z "$D" ]; then echo "Lien MediaFire non resolu : utilise un lien direct (Release GitHub ou Dropbox)"; exit 1; fi
+                URL="$D" ;;
             esac
             curl -L --fail -A "Mozilla/5.0" -o game.ipa "$URL"
           elif [ -f game.ipa ]; then
